@@ -61,7 +61,11 @@ def _translate_name(jp_name: str) -> str:
         return _NAME_MAP.get(name) or _NAME_MAP.get(name.replace(" ", "").replace("　", ""), name)
 
     if "&" in jp_name:
-        parts = [_lookup(p.strip()) for p in jp_name.split("&")]
+        raw_parts = [p.strip() for p in jp_name.split("&")]
+        parts = [_lookup(p) for p in raw_parts]
+        # ไม่มีส่วนไหนแปลได้ → เป็นชื่อเพลงที่มี & (เช่น "Oh,Love&Peace!") ไม่ใช่ชื่อหลายคน
+        if parts == raw_parts:
+            return _lookup(jp_name)
         return " & ".join(parts)
     return _lookup(jp_name)
 
@@ -560,6 +564,9 @@ def _csv_series_to_group(series: str) -> str:
     return _CSV_SERIES_TO_GROUP.get(first, first)
 
 
+_ORANGE_BLADE_CODES = ("b_heart08", "heart08", "b_heart8", "heart8")
+
+
 def _parse_csv_trigger(blade_heart: str, special_heart: str) -> Tuple[Optional[Color], int]:
     """
     แปลง blade_heart + special_heart จาก CSV → (trigger_color, score_plus).
@@ -575,6 +582,10 @@ def _parse_csv_trigger(blade_heart: str, special_heart: str) -> Tuple[Optional[C
     # b_heart07 = Blade Heart แบบพิเศษ — ตอน Yell เจอ ให้หัวใจเทา 2 ดวง (ไม่ใช่ trigger สี)
     # ไม่ใช่ trigger_color → คืน None ที่นี่ (grey:2 จัดการแยกใน loader ผ่าน special_heart)
     if bh in ("b_heart07", "heart07", "b_heart7", "heart7"):
+        return None, 0
+    # b_heart08 = Orange Blade Heart (BP08) — ตอน Yell เจอ ให้หัวใจสีส้ม 1 ดวง
+    # ไม่ใช่ 6 สี trigger ปกติ → คืน None (orangeblade:1 จัดการแยกผ่าน special_heart)
+    if bh in _ORANGE_BLADE_CODES:
         return None, 0
     trigger: Optional[Color] = None
     score_plus = 0
@@ -608,6 +619,117 @@ def _iter_card_list_rows():
                     yield row
         except Exception:  # noqa: BLE001
             continue
+
+
+# Box (ผลิตภัณฑ์) — 1 ไฟล์ CSV ใน Card List = 1 Box
+# id = รหัสสินค้าทางการ (BP08, SPSD01, PBN ...) หาจากโฟลเดอร์รูปใน CSV (.../cardlist/<CODE>/...)
+# ชื่อทางการอยู่ใน Assets/BoxNames.json (จาก https://llofficial-cardgame.com/cardlist/)
+ASSETS_BOX_NAMES = ASSETS_DIR / "BoxNames.json"
+_BOX_CACHE: Optional[Tuple[tuple, Dict[str, List[str]], Dict[str, str]]] = None
+# คำนำหน้าประเภทสินค้า → ป้ายสั้น (Booster ไม่ต้องใส่ เพราะเป็นส่วนใหญ่)
+_BOX_PRODUCT_PREFIXES = (
+    ("ブースターパック", ""),
+    ("プレミアムブースター", "Premium"),
+    ("スタートデッキ", "Start Deck"),
+    ("コレクション クリアポケット", "Clear Pocket"),
+)
+# Start Deck เรียงตามซีรีส์ (μ's → Aqours → 虹ヶ咲 → Liella! → 蓮ノ空)
+_SD_SERIES_ORDER = ("PL", "S", "N", "SP", "HS")
+
+
+def _box_sort_key(code: str) -> tuple:
+    c = code.upper()
+    if c.startswith("BP"):
+        return (0, c)
+    if c.startswith("PB"):
+        return (1, c)
+    if "SD" in c:
+        series = c[:c.index("SD")]
+        rank = _SD_SERIES_ORDER.index(series) if series in _SD_SERIES_ORDER else 99
+        return (2, rank, c)
+    if c.startswith("CL"):
+        return (3, c)
+    if c.startswith("PR"):
+        return (5, c)
+    return (4, c)
+
+
+def _load_box_names() -> Dict[str, str]:
+    if not ASSETS_BOX_NAMES.exists():
+        return {}
+    try:
+        return json.loads(ASSETS_BOX_NAMES.read_text(encoding="utf-8")).get("boxes", {})
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def _short_product_name(name: str) -> str:
+    """ย่อคำนำหน้าประเภทสินค้า: 'ブースターパック vol.1' → 'vol.1',
+    'スタートデッキ ラブライブ！' → 'Start Deck ラブライブ！'."""
+    name = (name or "").strip()
+    for pre, tag in _BOX_PRODUCT_PREFIXES:
+        if name.startswith(pre):
+            rest = name[len(pre):].strip()
+            return f"{tag} {rest}".strip() if tag else rest
+    return name
+
+
+def load_card_boxes() -> Tuple[Dict[str, List[str]], Dict[str, str]]:
+    """
+    คืน (boxes_by_base, box_labels):
+      boxes_by_base: {base card_no (ตัด rarity): [box code, ...]} — การ์ดพิมพ์ซ้ำอยู่ได้หลาย Box
+                     (เช่น PL!-bp3-026 อยู่ทั้ง BP03 และ BP08 ในรูป SECL)
+      box_labels:    {box code: ป้ายแสดงผล} เรียง BP → PB → SD → CL → PR
+    รหัส Box ของไฟล์ = โฟลเดอร์รูปที่พบบ่อยสุดในไฟล์ ถ้ารหัสนั้นไม่มีใน BoxNames.json
+    (เช่นรูป PBN อยู่โฟลเดอร์ 'PBnj') → ใช้ชื่อไฟล์แทน. ชื่อ: BoxNames.json → 収録商品 → ไม่มี.
+    cache ตาม mtime ของไฟล์ — เพิ่ม/แก้ CSV แล้วเห็นผลโดยไม่ต้อง restart.
+    """
+    global _BOX_CACHE
+    if not ASSETS_CARD_LIST_DIR.exists():
+        return {}, {}
+    paths = sorted(ASSETS_CARD_LIST_DIR.glob("*.csv"))
+    watched = paths + ([ASSETS_BOX_NAMES] if ASSETS_BOX_NAMES.exists() else [])
+    sig = tuple((p.name, p.stat().st_mtime_ns) for p in watched)
+    if _BOX_CACHE is not None and _BOX_CACHE[0] == sig:
+        return _BOX_CACHE[1], _BOX_CACHE[2]
+
+    import csv as _csv
+    import re as _re
+    from collections import Counter as _Counter
+    names = _load_box_names()
+    per_file: List[Tuple[str, List[str], str]] = []   # (code, base card_nos, 収録商品)
+    for p in paths:
+        bases: List[str] = []
+        folders: "_Counter[str]" = _Counter()
+        product = ""
+        try:
+            with p.open(encoding="utf-8-sig", newline="") as f:
+                for row in _csv.DictReader(f):
+                    cn = normalize_card_no((row.get("card_no") or "").strip())
+                    if not cn:
+                        continue
+                    bases.append(strip_rarity_suffix(cn))
+                    product = product or (row.get("収録商品") or "").strip()
+                    m = _re.search(r"/cardlist/([^/]+)/", row.get("image") or "")
+                    if m:
+                        folders[m.group(1)] += 1
+        except Exception:  # noqa: BLE001
+            continue
+        folder = folders.most_common(1)[0][0] if folders else ""
+        code = folder if folder in names else (p.stem if p.stem in names else (folder or p.stem))
+        per_file.append((code, bases, names.get(code) or product))
+
+    by_base: Dict[str, List[str]] = {}
+    labels: Dict[str, str] = {}
+    for code, bases, full_name in sorted(per_file, key=lambda t: _box_sort_key(t[0])):
+        short = _short_product_name(full_name)
+        labels.setdefault(code, f"{code} · {short}" if short and short != code else code)
+        for b in bases:
+            lst = by_base.setdefault(b, [])
+            if code not in lst:
+                lst.append(code)
+    _BOX_CACHE = (sig, by_base, labels)
+    return by_base, labels
 
 
 def load_from_card_list_csv() -> Tuple[List[DeckCard], List[LiveCard]]:
@@ -661,6 +783,10 @@ def load_from_card_list_csv() -> Tuple[List[DeckCard], List[LiveCard]]:
         # เก็บใน special_heart เป็น "greyblade:2" เพื่อให้ Calculator นำไปคิด heart pool
         if _bh.lower() in ("b_heart07", "heart07", "b_heart7", "heart7"):
             _sh = (_sh + ", greyblade:2").strip(", ") if _sh else "greyblade:2"
+        # b_heart08 = Orange Blade Heart: เมื่อ Yell เจอ ให้หัวใจสีส้ม 1 ดวง
+        # (เติมช่องเทา/ช่องส้มได้ — ALL เติมช่องส้มไม่ได้; Q283–Q286, CR 1.09)
+        elif _bh.lower() in _ORANGE_BLADE_CODES:
+            _sh = (_sh + ", orangeblade:1").strip(", ") if _sh else "orangeblade:1"
 
         # base_heart: member ใช้ base_heart, live ใช้ required_heart (Live ไม่มี base_heart)
         _base = parse_required_heart(row.get("base_heart", "") or "")

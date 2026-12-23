@@ -233,6 +233,7 @@ def compose_deck_from_entries(
     all_trigger = 0
     non_trigger = 0
     grey_blade = 0
+    orange_blade = 0
     warnings: List[str] = []
     total_counted = 0
 
@@ -241,6 +242,7 @@ def compose_deck_from_entries(
     # (เช่น decklog: PL!SP-sd2-023-SD2 แต่ Assets เก็บ PL!SP-sd2-023-P) — ไม่ขึ้นกับ rarity
     sp_lookup: Dict[str, int] = {}
     gb_lookup: set = set()   # card_no ที่เป็น b_heart07 (greyblade)
+    ob_lookup: set = set()   # card_no ที่เป็น b_heart08 (orangeblade)
     if live_cards:
         for lc in live_cards:
             if lc.score_plus > 0:
@@ -249,6 +251,9 @@ def compose_deck_from_entries(
             if "greyblade" in (lc.special_heart or ""):
                 gb_lookup.add(lc.card_no)
                 gb_lookup.add(strip_rarity_suffix(lc.card_no))
+            if "orangeblade" in (lc.special_heart or ""):
+                ob_lookup.add(lc.card_no)
+                ob_lookup.add(strip_rarity_suffix(lc.card_no))
 
     score_plus_count = 0
 
@@ -262,9 +267,13 @@ def compose_deck_from_entries(
         total_counted += e.count
         # b_heart07 (greyblade) — ตอน Yell ให้ wildcard ×2, นับแยกจาก non/trigger
         is_grey_blade = e.card_no in gb_lookup or strip_rarity_suffix(e.card_no) in gb_lookup
+        # b_heart08 (orangeblade) — ตอน Yell ให้หัวใจส้ม ×1, นับแยกจาก non/trigger
+        is_orange_blade = e.card_no in ob_lookup or strip_rarity_suffix(e.card_no) in ob_lookup
         tc = card.trigger_color
         if is_grey_blade:
             grey_blade += e.count
+        elif is_orange_blade:
+            orange_blade += e.count
         elif tc is None:
             non_trigger += e.count
         elif tc == Color.ALL:
@@ -287,6 +296,7 @@ def compose_deck_from_entries(
         non_trigger=non_trigger,
         score_plus_count=score_plus_count,
         grey_blade=grey_blade,
+        orange_blade=orange_blade,
     )
     if total_counted != 60:
         warnings.append(

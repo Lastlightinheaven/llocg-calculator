@@ -68,12 +68,14 @@ class DeckComposition:
     all_trigger: int = 0
     non_trigger: int = 0
     score_plus_count: int = 0  # Live cards in deck that have Score+ effect
-    grey_blade: int = 0        # b_heart07 — ตอน Yell เจอ ให้ wildcard heart ×2 (คนละหมวด all)
+    grey_blade: int = 0        # b_heart07 — ตอน Yell เจอ ให้หัวใจไม่ระบุสี ×2 (นับรวม/เติมช่องเทาได้ แต่เติมช่องสีไม่ได้ ≠ all)
+    orange_blade: int = 0      # b_heart08 — ตอน Yell เจอ ให้หัวใจสีส้ม ×1 (เติมช่องเทา/ช่องส้มได้, ALL เติมช่องส้มไม่ได้)
 
     def total(self) -> int:
         """Total card count — should be 60 for a legal deck."""
         return (sum(self.trigger_counts.values())
-                + self.all_trigger + self.non_trigger + self.grey_blade)
+                + self.all_trigger + self.non_trigger + self.grey_blade
+                + self.orange_blade)
 
     def count(self, color: Color) -> int:
         """Get count of a specific category. Color.ALL -> all_trigger."""
@@ -96,6 +98,8 @@ class DeckComposition:
             errors.append("Non-Trigger เป็นลบไม่ได้")
         if self.grey_blade < 0:
             errors.append("Grey Blade เป็นลบไม่ได้")
+        if self.orange_blade < 0:
+            errors.append("Orange Blade เป็นลบไม่ได้")
         return errors
 
 
@@ -110,10 +114,12 @@ class WaitingRoom:
     non_trigger: int = 0
     score_plus_count: int = 0  # Score+ Live cards that have left the deck
     grey_blade: int = 0        # b_heart07 ที่ออกจากเด็คแล้ว
+    orange_blade: int = 0      # b_heart08 ที่ออกจากเด็คแล้ว
 
     def total(self) -> int:
         return (sum(self.trigger_counts.values())
-                + self.all_trigger + self.non_trigger + self.grey_blade)
+                + self.all_trigger + self.non_trigger + self.grey_blade
+                + self.orange_blade)
 
     def count(self, color: Color) -> int:
         if color == Color.ALL:
@@ -188,6 +194,7 @@ class GameState:
             # Score+ ไม่สามารถมากกว่า Non-trigger ที่เหลือ
             score_plus_count=min(_remaining_sp, _remaining_non),
             grey_blade=max(0, self.deck.grey_blade - self.waiting_room.grey_blade),
+            orange_blade=max(0, self.deck.orange_blade - self.waiting_room.orange_blade),
         )
         for color in Color.trigger_colors():
             remaining.trigger_counts[color] = max(

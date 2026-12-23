@@ -100,10 +100,12 @@ def calculate_live_success_probability(state: GameState) -> ProbabilityResult:
 
     all_idx = len(categories)
     categories.append(("all", remaining.all_trigger))
-    # grey_blade (b_heart07) — ตอน Yell เจอ 1 ใบ ให้ wildcard heart ×2
+    # grey_blade (b_heart07) — ตอน Yell เจอ 1 ใบ ให้หัวใจไม่ระบุสี ×2 (เติมช่องสีไม่ได้)
     # ต้องเป็น category แยกเพื่อให้ผลรวม pool = N (ไม่งั้น comb(N, draws) ใหญ่เกิน)
     grey_idx = len(categories)
     categories.append(("grey2", remaining.grey_blade))
+    # orange_blade (b_heart08) — ตอน Yell เจอ 1 ใบ ให้หัวใจสีส้ม ×1
+    categories.append(("orange1", remaining.orange_blade))
     non_idx = len(categories)
     categories.append(("non", remaining.non_trigger))
 
@@ -169,12 +171,19 @@ def _is_favorable(
     # Build hearts drawn per color
     drawn_hearts: Dict[Color, int] = {}
     all_drawn = 0
+    grey_drawn = 0
     non_drawn = 0
     for (cat_name, _cat_size), taken in zip(categories, drawn_per_cat):
         if cat_name == "all":
             all_drawn += taken
         elif cat_name == "grey2":
-            all_drawn += taken * 2   # b_heart07 → wildcard heart ×2
+            # b_heart07 → หัวใจ "ไม่ระบุสี" ×2 (กฎ 2.1.1.2.1) — ไม่ใช่ ALL
+            # นับรวมใน total ได้ แต่เติมช่องสีไม่ได้ (2.11.3)
+            grey_drawn += taken * 2
+        elif cat_name == "orange1":
+            # b_heart08 → หัวใจสีส้ม ×1 — ยังไม่มี Live ที่ต้องการสีส้มโดยเฉพาะ
+            # จึงเทียบเท่าหัวใจที่เติมได้เฉพาะช่องเทา/นับรวม (ALL เติมแทนส้มไม่ได้)
+            grey_drawn += taken
         elif cat_name == "non":
             non_drawn = taken
         else:
@@ -192,6 +201,7 @@ def _is_favorable(
         },
         wildcard_hearts=all_drawn,
         requirements=combined_req,
+        colorless_hearts=grey_drawn,
     )
 
 
@@ -199,15 +209,21 @@ def _check_hearts_satisfy(
     hearts_by_color: Dict[Color, int],
     wildcard_hearts: int,
     requirements: Dict[Color, int],
+    colorless_hearts: int = 0,
 ) -> bool:
     """
     Greedy check: can we satisfy each color requirement using specific-color hearts
     and wildcard (All) hearts, AND total hearts >= total required?
 
+    กฎ 2.11.3 — ผ่านเมื่อ (1) ช่องที่ระบุสีมีหัวใจสีนั้นครบ และ (2) หัวใจรวม ≥ ที่ต้องการ
+
+    colorless_hearts: หัวใจ "ไม่ระบุสี" (ไอคอนเทา 2.1.1.2 เช่น b_heart07 ให้ ×2)
+      นับรวมในข้อ (2) ได้ แต่ **เติมช่องสีไม่ได้** — ต่างจาก ALL (2.1.1.3)
+
     Algorithm:
       1. For each non-gray color, specific hearts cover it first.
-         Shortfall must be covered by wildcards.
-      2. Any wildcards + leftover specific hearts cover gray requirement.
+         Shortfall must be covered by wildcards (ALL only — not colorless).
+      2. Any wildcards + leftover specific hearts + colorless cover gray requirement.
       3. Total collected must be >= total required.
     """
     wildcards_left = wildcard_hearts
@@ -215,7 +231,8 @@ def _check_hearts_satisfy(
 
     gray_required = requirements.get(Color.GRAY, 0)
     total_required = sum(requirements.values())
-    total_collected = sum(hearts_by_color.values()) + wildcard_hearts
+    total_collected = (sum(hearts_by_color.values()) + wildcard_hearts
+                       + max(0, colorless_hearts))
 
     # Step 1: cover each non-gray color
     for color, req in requirements.items():
@@ -374,6 +391,7 @@ def compute_non_trigger_sensitivity(
             non_trigger=non_wr,
             score_plus_count=state.waiting_room.score_plus_count,
             grey_blade=state.waiting_room.grey_blade,
+            orange_blade=state.waiting_room.orange_blade,
         )
         modified_state = GameState(
             deck=state.deck,

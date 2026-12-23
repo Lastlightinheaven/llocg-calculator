@@ -377,12 +377,17 @@ def _build_known_fixed_counts() -> dict:
     counts["non"] = 0
     counts["score_plus_drawn"] = 0
     counts["grey_blade"] = 0
+    counts["orange_blade"] = 0
 
     def _classify(cn: str, card) -> None:
         lc = live_lut.get(cn)
         # b_heart07 (greyblade) — นับแยก ไม่ปนกับ non/trigger
         if lc and "greyblade" in (lc.special_heart or ""):
             counts["grey_blade"] += 1
+            return
+        # b_heart08 (orangeblade) — นับแยก ไม่ปนกับ non/trigger
+        if lc and "orangeblade" in (lc.special_heart or ""):
+            counts["orange_blade"] += 1
             return
         tc = card.trigger_color
         if tc is None:
@@ -427,6 +432,7 @@ def _build_unknown_pool() -> list[str]:
     sp_total = _dc.get("sp", _calc_deck_score_plus_count())
     non_plain = _dc.get("non_plain", 0)
     grey_blade = _dc.get("grey_blade", 0)
+    orange_blade = _dc.get("orange_blade", 0)
 
     fixed = _build_known_fixed_counts()
     pool: list[str] = []
@@ -435,6 +441,7 @@ def _build_unknown_pool() -> list[str]:
         pool.extend([color.value] * cnt)
     pool.extend(["all"] * max(0, deck_all - fixed["all"]))
     pool.extend(["grey2"] * max(0, grey_blade - fixed.get("grey_blade", 0)))
+    pool.extend(["orange1"] * max(0, orange_blade - fixed.get("orange_blade", 0)))
     fixed_sp = fixed["score_plus_drawn"]
     fixed_non_plain = fixed["non"] - fixed_sp
     pool.extend(["non_sp"] * max(0, sp_total - fixed_sp))
@@ -453,12 +460,15 @@ def _sample_from_deck(n_draw: int) -> dict:
     counts["non"] = 0
     counts["score_plus_drawn"] = 0
     counts["grey_blade"] = 0
+    counts["orange_blade"] = 0
     for card in drawn:
         if card == "non_sp":
             counts["non"] += 1
             counts["score_plus_drawn"] += 1
         elif card == "grey2":
             counts["grey_blade"] += 1
+        elif card == "orange1":
+            counts["orange_blade"] += 1
         else:
             counts[card] += 1
     return counts
@@ -472,6 +482,7 @@ def _merge_wr_counts(*count_dicts) -> dict:
     result["non"] = 0
     result["score_plus_drawn"] = 0
     result["grey_blade"] = 0
+    result["orange_blade"] = 0
     for d in count_dicts:
         for k in result:
             result[k] = result.get(k, 0) + d.get(k, 0)
@@ -490,6 +501,7 @@ def _apply_wr_counts_to_state(counts: dict) -> None:
     st.session_state["wr_pink"]   = counts[Color.PINK.value]
     st.session_state["wr_all"]    = counts["all"]
     st.session_state["wr_grey_blade"] = counts.get("grey_blade", 0)
+    st.session_state["wr_orange_blade"] = counts.get("orange_blade", 0)
     sp_drawn = counts.get("score_plus_drawn", 0)
     st.session_state["wr_non_plain"] = max(0, counts["non"] - sp_drawn)
 
@@ -608,6 +620,7 @@ def _apply_deck_composition(dc: DeckComposition) -> None:
         "non_plain": dc.non_trigger - dc.score_plus_count,
         "sp":        dc.score_plus_count,
         "grey_blade": dc.grey_blade,
+        "orange_blade": dc.orange_blade,
     }
 
 
@@ -1378,6 +1391,8 @@ with st.expander("ℹ️ วิธีใช้งาน", expanded=False):
 | **Basic Heart** | หัวใจที่ได้แน่จาก Member บนเวที ไม่ต้องรอ Yell |
 | **Trigger** | หัวใจที่ได้เมื่อเปิดการ์ดนั้นตอน Yell |
 | **All Trigger** | Trigger wildcard ที่ใช้แทนหัวใจสีไหนก็ได้ |
+| **Grey Blade (🩶🩶)** | Yell เจอได้หัวใจ "ไม่ระบุสี" 2 ดวง — นับรวมและเติมช่องเทาได้ แต่**เติมช่องสีไม่ได้** (กฎ 2.1.1.2, 2.11.3) |
+| **Orange Blade (🧡)** | Yell เจอได้หัวใจ "สีส้ม" 1 ดวง (BP08) — นับรวม เติมช่องเทาและช่องส้มได้ แต่เติมช่อง 6 สีไม่ได้ และ ALL ใช้แทนส้มไม่ได้ |
 | **Non-Trigger** | การ์ดที่เปิดใน Yell แล้วไม่ได้หัวใจ |
 | **Gray (requirement)** | ช่อง Required Hearts ที่หัวใจสีไหนก็เติมได้ |
 | **Waiting Room** | การ์ดทั้งหมดที่ออกจาก Deck ไปแล้ว |
@@ -1536,6 +1551,7 @@ with st.sidebar:
     deck_sp     = _dc.get("sp", 0)
     deck_non    = deck_non_plain + deck_sp
     deck_grey_blade = _dc.get("grey_blade", 0)
+    deck_orange_blade = _dc.get("orange_blade", 0)
 
     _has_deck = bool(_dc)
 
@@ -1565,6 +1581,9 @@ with st.sidebar:
         _deck_row(f"{icons.bladeheart(Color.ALL) or COLOR_EMOJI[Color.ALL]} All Trigger (wildcard)", deck_all)
         if deck_grey_blade:
             _deck_row("🩶🩶 Blade Heart (grey ×2)", deck_grey_blade)
+        if deck_orange_blade:
+            _deck_row(f"{icons.bladeheart_orange() or '🧡'} Orange Blade Heart (ส้ม ×1)",
+                      deck_orange_blade)
         _deck_row(f"{icons.bladeheart_none() or '⬛'} Non-Trigger (ธรรมดา)", deck_non_plain)
         _deck_row(f"{icons.score() or '⭐'} Score+ Live ใน Deck", deck_sp)
 
@@ -1577,6 +1596,7 @@ with st.sidebar:
         non_trigger=deck_non,
         score_plus_count=deck_sp,
         grey_blade=deck_grey_blade,
+        orange_blade=deck_orange_blade,
     )
 
     total = deck.total()
@@ -1986,6 +2006,7 @@ if _has_deck:
         non_trigger=wr_non,
         score_plus_count=wr_sp_count,
         grey_blade=int(st.session_state.get("wr_grey_blade", 0) or 0),
+        orange_blade=int(st.session_state.get("wr_orange_blade", 0) or 0),
     )
     wr_total = waiting.total()
     _hand_n = _current_hand_n
@@ -2073,6 +2094,7 @@ else:
             non_trigger=wr_non,
             score_plus_count=wr_sp_manual,
             grey_blade=int(st.session_state.get("wr_grey_blade", 0) or 0),
+            orange_blade=int(st.session_state.get("wr_orange_blade", 0) or 0),
         )
         wr_total = waiting.total()
         _all_out = wr_total
@@ -2259,6 +2281,9 @@ _reshuffle_pool = WaitingRoom(
     grey_blade=max(0, waiting.grey_blade
                    - _hand_sample.get("grey_blade", 0)
                    - _fixed_trigger.get("grey_blade", 0)),
+    orange_blade=max(0, waiting.orange_blade
+                     - _hand_sample.get("orange_blade", 0)
+                     - _fixed_trigger.get("orange_blade", 0)),
 )
 state = GameState(deck=deck, waiting_room=waiting, stage=stage, lives=lives, reshuffle_pool=_reshuffle_pool)
 

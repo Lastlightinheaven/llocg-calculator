@@ -25,6 +25,7 @@ from models import Color, COLOR_EMOJI, COLOR_LABELS_TH, DeckComposition
 from card_db import (
     DeckCard, get_card_index, get_live_cards, strip_rarity_suffix, display_names,
     load_love_points, LOVE_POINT_MAX, load_keyword_map, card_images_by_rarity,
+    load_card_boxes,
 )
 import html as _html
 import re as _re
@@ -35,6 +36,32 @@ def _bh_icon(tc) -> str:
     """icon blade heart ตาม trigger color (None = non-trigger) พร้อม fallback emoji."""
     s = icons.bladeheart(tc) if tc else icons.bladeheart_none()
     return s or (COLOR_EMOJI.get(tc, "⬛") if tc else "⬛")
+
+
+def _special_blade(card_no: str) -> str:
+    """Blade Heart พิเศษของการ์ด: 'orange' (b_heart08) / 'grey' (b_heart07) / ''.
+    อ่านจาก LiveCard.special_heart (DeckCard ไม่มี field นี้) — cache map ต่อ list live_cards."""
+    lcs = st.session_state.get("live_cards", [])
+    cached = st.session_state.get("_special_blade_cache")
+    if not cached or cached[0] is not lcs:
+        m: dict = {}
+        for lc in lcs:
+            sh = lc.special_heart or ""
+            kind = "orange" if "orangeblade" in sh else "grey" if "greyblade" in sh else ""
+            if kind:
+                m[lc.card_no] = kind
+                m.setdefault(strip_rarity_suffix(lc.card_no), kind)
+        cached = (lcs, m)
+        st.session_state["_special_blade_cache"] = cached
+    m = cached[1]
+    return m.get(card_no) or m.get(strip_rarity_suffix(card_no), "")
+
+
+def _card_bh_icon(card) -> str:
+    """icon blade heart ของการ์ด — รวม Orange Blade (ไม่อยู่ใน trigger_color)."""
+    if card is not None and _special_blade(card.card_no) == "orange":
+        return icons.bladeheart_orange() or "🧡"
+    return _bh_icon(card.trigger_color if card is not None else None)
 
 
 _BLADE_ICON = icons.blade() or "⚔️"
@@ -63,7 +90,12 @@ _SYMBOL_ICON = {
     "grayheart": lambda: icons.icon_img("heart_none", _HEART_SIZE),
     "allheart": lambda: icons.icon_img("heart_all", _HEART_SIZE),
     "heart_all": lambda: icons.icon_img("heart_all", _HEART_SIZE),
+    # Blade Heart (trigger) — ข้อความแปลเขียนเป็น :triggerred: (แปลงเป็น <triggerred> ก่อน tokenize)
+    **{f"trigger{_c}": (lambda _c=_c: icons.icon_img(f"bladeheart_{_c}", _HEART_SIZE))
+       for _c in ("red", "blue", "green", "yellow", "purple", "pink", "all", "orange")},
 }
+# ":triggerorange:" → "<triggerorange>" ให้ _TOKEN_RE จับได้
+_COLON_TRIGGER_RE = _re.compile(r":(trigger[a-z]+):", _re.I)
 
 
 def render_card_text(text: str) -> str:
@@ -75,6 +107,7 @@ def render_card_text(text: str) -> str:
     """
     if not text:
         return ""
+    text = _COLON_TRIGGER_RE.sub(r"<\1>", text)
 
     def _repl(m: "_re.Match") -> str:
         raw = m.group(0)          # เช่น "[เมื่อเริ่ม Live]" หรือ "<blade>"
@@ -317,6 +350,7 @@ def _apply_deck_composition(dc: DeckComposition) -> None:
         "non_plain": dc.non_trigger - dc.score_plus_count,
         "sp":        dc.score_plus_count,
         "grey_blade": dc.grey_blade,
+        "orange_blade": dc.orange_blade,
     }
     # ล้าง hand/WR keys เพื่อให้ app.py fingerprint ใหม่แล้วสร้าง widgets ใหม่
     for _k in list(st.session_state.keys()):
@@ -581,13 +615,18 @@ with col_browser:
     # Blade: ตัวเลือกทีละค่า ถึงจำนวน Blade สูงสุดที่มีในเกมจริง (ขยายเองถ้ามีการ์ดใหม่)
     blade_max_global = max((c.blade for c in all_cards), default=0)
     _BLADE_OPTS = ["ทั้งหมด", "ไม่มี"] + [str(n) for n in range(1, blade_max_global + 1)]
-    bh_options = ["ทั้งหมด"] + _BH_COLORS + [Color.ALL, "__non__"]
+    bh_options = ["ทั้งหมด"] + _BH_COLORS + [Color.ALL, "__orange__", "__non__"]
+    # Box: 1 CSV = 1 Box — การ์ดพิมพ์ซ้ำ (เช่น SECL ใน BP08) ติดได้หลาย Box
+    _box_by_base, _box_labels = load_card_boxes()
+    _box_opts = ["ทั้งหมด"] + list(_box_labels)
 
     def _bh_label(x):
         if x == "ทั้งหมด":
             return "ทั้งหมด"
         if x == "__non__":
             return "⬛ Non"
+        if x == "__orange__":
+            return "🧡 Orange"
         if x == Color.ALL:
             return f"{COLOR_EMOJI[Color.ALL]} All"
         return COLOR_EMOJI[x]
@@ -678,6 +717,7 @@ with col_browser:
     if _flt_open:
         # seed/restore ค่า widget จาก snapshot (widget key อาจถูกลบตอนซ่อน)
         st.session_state.setdefault("editor_filter_type", _snap.get("type", "ทั้งหมด"))
+        st.session_state.setdefault("editor_filter_box", _snap.get("box", "ทั้งหมด"))
         st.session_state.setdefault("editor_filter_group", _snap.get("group", "ทั้งหมด"))
         st.session_state.setdefault("editor_filter_unit", _snap.get("unit", "ทั้งหมด"))
         st.session_state.setdefault("editor_filter_bh_pills", _snap.get("bh", "ทั้งหมด"))
@@ -693,6 +733,13 @@ with col_browser:
             sel_type = st.selectbox("ประเภทการ์ด", options=type_options,
                                     format_func=lambda x: type_labels.get(x, x),
                                     key="editor_filter_type")
+
+            if st.session_state.get("editor_filter_box") not in _box_opts:
+                st.session_state["editor_filter_box"] = "ทั้งหมด"
+            sel_box = st.selectbox("Box", options=_box_opts,
+                                   format_func=lambda x: _box_labels.get(x, x),
+                                   key="editor_filter_box",
+                                   help="กรองตาม Box ที่การ์ดถูกพิมพ์ — การ์ดพิมพ์ซ้ำจะแสดงในทุก Box ที่มี")
 
             groups = sorted({c.series for c in all_cards if c.series})
             _g_opts = ["ทั้งหมด"] + groups
@@ -719,6 +766,8 @@ with col_browser:
                         _lbl = ""
                     elif _opt == "__non__":
                         _icn, _lbl = icons.bladeheart_none("1.6rem") or "⬛", ""
+                    elif _opt == "__orange__":
+                        _icn, _lbl = icons.bladeheart_orange("1.6rem") or "🧡", ""
                     else:
                         _icn, _lbl = icons.bladeheart(_opt, "1.6rem") or COLOR_EMOJI.get(_opt, ""), ""
                     if _icn:
@@ -729,6 +778,7 @@ with col_browser:
                                  type="primary" if _bh_cur == _opt else "secondary",
                                  help=("ทั้งหมด" if _opt == "ทั้งหมด"
                                        else "Non-Trigger" if _opt == "__non__"
+                                       else "Orange Blade" if _opt == "__orange__"
                                        else "All Trigger" if _opt == Color.ALL
                                        else COLOR_LABELS_TH.get(_opt, ""))):
                         st.session_state["editor_filter_bh_pills"] = _opt
@@ -759,13 +809,16 @@ with col_browser:
 
         # snapshot ให้ยังกรองได้ตอนซ่อน + restore ตอนเปิดกลับ
         st.session_state["_editor_flt_snap"] = {
-            "type": sel_type, "group": sel_group, "unit": sel_unit, "bh": sel_bh,
+            "type": sel_type, "box": sel_box, "group": sel_group, "unit": sel_unit, "bh": sel_bh,
             "hearts": {c.value: heart_filters[c] for c in _BH_COLORS},
             "blade": blade_filter,
             "cost": list(cost_range),
         }
     else:
         sel_type  = _snap.get("type", "ทั้งหมด")
+        sel_box   = _snap.get("box", "ทั้งหมด")
+        if sel_box not in _box_opts:
+            sel_box = "ทั้งหมด"
         sel_group = _snap.get("group", "ทั้งหมด")
         sel_unit  = _snap.get("unit", "ทั้งหมด")
         sel_bh    = _snap.get("bh", "ทั้งหมด")
@@ -773,7 +826,8 @@ with col_browser:
         blade_filter = _snap.get("blade", "ทั้งหมด")
         _cost = _snap.get("cost")
         cost_range = tuple(_cost) if _cost else (cost_min_global, cost_max_global)
-        _n_active = (sum(1 for x in (sel_type, sel_group, sel_unit, sel_bh) if x != "ทั้งหมด")
+        _n_active = (sum(1 for x in (sel_type, sel_box, sel_group, sel_unit, sel_bh)
+                         if x != "ทั้งหมด")
                      + sum(1 for v in heart_filters.values() if v != "ทั้งหมด")
                      + (1 if blade_filter != "ทั้งหมด" else 0))
         st.caption(f"🔽 ตัวกรองถูกซ่อนอยู่ ({_n_active} เงื่อนไขกำลังใช้) — กด 'แสดงตัวกรอง' เพื่อแก้ไข")
@@ -804,13 +858,20 @@ with col_browser:
     for card in all_cards:
         if sel_type != "ทั้งหมด" and card.card_type != sel_type:
             continue
+        if sel_box != "ทั้งหมด" and sel_box not in _box_by_base.get(
+                strip_rarity_suffix(card.card_no), ()):
+            continue
         if sel_group != "ทั้งหมด" and card.series != sel_group:
             continue
         if sel_unit != "ทั้งหมด" and card.unit != sel_unit:
             continue
         if sel_bh != "ทั้งหมด":
             if sel_bh == "__non__":
-                if card.trigger_color is not None:
+                # Grey/Orange Blade มี trigger_color=None แต่ให้หัวใจตอน Yell → ไม่ใช่ Non
+                if card.trigger_color is not None or _special_blade(card.card_no):
+                    continue
+            elif sel_bh == "__orange__":
+                if _special_blade(card.card_no) != "orange":
                     continue
             elif card.trigger_color != sel_bh:
                 continue
@@ -860,7 +921,7 @@ with col_browser:
 
     # reset page when filter changes
     _hf_sig = tuple((c.value, heart_filters[c]) for c in _BH_COLORS)
-    filter_sig = (search, aq, sel_type, sel_group, sel_unit, str(sel_bh), _hf_sig, blade_filter, cost_range)
+    filter_sig = (search, aq, sel_type, sel_box, sel_group, sel_unit, str(sel_bh), _hf_sig, blade_filter, cost_range)
     if st.session_state.get("_editor_filter_sig") != filter_sig:
         st.session_state["_editor_filter_sig"] = filter_sig
         st.session_state["_editor_page"] = 0
@@ -901,7 +962,7 @@ with col_browser:
     def _render_card(card: DeckCard, card_w: int) -> None:
         src = _card_img_src(card.image) if card.image else ""
         tc = card.trigger_color
-        badge = _bh_icon(tc)
+        badge = _card_bh_icon(card)
         in_deck = ec.get(card.card_no, 0)
         border = "3px solid #e91e8c" if in_deck else "2px solid #6b2d6b"
         bg = "#2d1040"
@@ -1059,6 +1120,7 @@ with col_deck:
     _sp_count = 0
     _draw_count = 0
     _grey_blade_count = 0
+    _orange_blade_count = 0
     live_lut = {c.card_no: c for c in st.session_state.get("live_cards", [])}
     for e in entries:
         card = _lookup_card(e["card_no"])
@@ -1070,6 +1132,9 @@ with col_deck:
         # b_heart07 (greyblade) — Yell เจอ ให้ wildcard ×2, นับแยกจาก non/trigger
         if lc and "greyblade" in (lc.special_heart or ""):
             _grey_blade_count += e["count"]
+        # b_heart08 (orangeblade) — Yell เจอ ให้หัวใจส้ม ×1, นับแยกจาก non/trigger
+        elif lc and "orangeblade" in (lc.special_heart or ""):
+            _orange_blade_count += e["count"]
         elif tc in Color.trigger_colors():
             _trig_counts[tc] = _trig_counts.get(tc, 0) + e["count"]
         elif tc == Color.ALL:
@@ -1109,6 +1174,9 @@ with col_deck:
     # b_heart07 — Blade Heart ที่ให้หัวใจเทา ×2 (แสดงเฉพาะเมื่อมีในเด็ค)
     if _grey_blade_count:
         chips_html += _chip("🩶🩶", "Grey Blade", _grey_blade_count)
+    # b_heart08 — Orange Blade Heart ให้หัวใจส้ม ×1 (แสดงเฉพาะเมื่อมีในเด็ค)
+    if _orange_blade_count:
+        chips_html += _chip(icons.bladeheart_orange() or "🧡", "Orange", _orange_blade_count)
 
     st.markdown(
         f'<div class="trigger-grid">'
@@ -1241,7 +1309,7 @@ with col_deck:
                 count   = e["count"]
                 name    = card.name if card else card_no
                 tc      = card.trigger_color if card else None
-                badge   = _bh_icon(tc)
+                badge   = _card_bh_icon(card)
                 cost    = card.cost if card else 0
                 cost_str = f"Cost {cost}" if (card and cost > 0) else ""
                 img_src = _card_img_src(card.image) if (card and card.image) else ""

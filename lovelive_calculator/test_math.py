@@ -292,6 +292,154 @@ def test_card_index_snapshot():
           f"{len(triggered)} with trigger")
 
 
+# ==========================================================================
+# Grey Blade (b_heart07) — หัวใจไม่ระบุสี ×2: นับรวมได้ แต่เติมช่องสีไม่ได้
+# กฎ 2.1.1.2.1 (เทา ×2 = หัวใจไม่ระบุสี 2 ดวง) vs 2.1.1.3 (ALL = สีใดก็ได้), 2.11.3
+# ==========================================================================
+def _grey_state(req, *, red=2, grey=2, non=6, basic_red=1, blades=2):
+    deck = DeckComposition(trigger_counts={Color.RED: red}, grey_blade=grey,
+                           non_trigger=non)
+    return GameState(
+        deck=deck,
+        waiting_room=WaitingRoom(),
+        stage=StageMembers(basic_hearts={Color.RED: basic_red}, blade_count=blades),
+        lives=[LiveRequirement(name="T", required_hearts=req)],
+    )
+
+
+def test_grey_blade_cannot_fill_color_slot():
+    """
+    เด็ค 10 ใบ: แดง 2 / เทา×2 2 / non 6 · เวทีมีแดง 1 · Yell 2 ใบ · Live ต้องการ 🔴2 + ⬜1
+    สำเร็จ ⇔ Yell เจอแดง ≥1 และหัวใจรวม ≥3
+      (แดง,แดง)=1 วิธี  (แดง,เทา)=4 วิธี  → 5/45
+    ถ้าเทาเป็น wildcard (บั๊กเดิม) จะได้ 18/45
+    """
+    from probability import calculate_live_success_probability
+
+    st = _grey_state({Color.RED: 2, Color.GRAY: 1})
+    p = calculate_live_success_probability(st).probability
+    assert abs(p - 5 / 45) < 1e-12, f"ได้ {p:.4f} ควรเป็น {5 / 45:.4f}"
+    print(f"✅ Grey Blade เติมช่องสีไม่ได้ (P = {p * 100:.2f}%)")
+
+
+def test_grey_blade_fills_gray_slot_and_total():
+    """Live ต้องการ 🔴1 + ⬜2 · เวทีมีแดง 1 → เจอ Grey Blade ใบเดียวก็ครบ."""
+    from probability import calculate_live_success_probability
+
+    st = _grey_state({Color.RED: 1, Color.GRAY: 2}, red=0, grey=10, non=0, blades=1)
+    p = calculate_live_success_probability(st).probability
+    assert abs(p - 1.0) < 1e-12, f"เทา×2 ต้องเติมช่องเทา 2 ช่องได้ ได้ {p}"
+
+    # ต้องการสีที่ไม่มีบนเวที → เทาอย่างเดียวช่วยไม่ได้เลย
+    st2 = _grey_state({Color.BLUE: 1}, red=0, grey=10, non=0, blades=3)
+    assert calculate_live_success_probability(st2).probability == 0.0
+    print("✅ Grey Blade เติมช่องเทา/ยอดรวมได้ แต่ไม่ใช่สี")
+
+
+def test_grey_blade_exact_matches_simulation():
+    """Exact (hypergeometric) กับ Monte Carlo ต้องตรงกันเมื่อมี Grey Blade ปน."""
+    from probability import calculate_live_success_probability
+    from simulator import simulate_live
+
+    deck = DeckComposition(
+        trigger_counts={Color.RED: 18, Color.BLUE: 10, Color.YELLOW: 8},
+        all_trigger=4, grey_blade=8, non_trigger=12,
+    )
+    st = GameState(
+        deck=deck,
+        waiting_room=WaitingRoom(),
+        stage=StageMembers(basic_hearts={Color.RED: 2, Color.BLUE: 1}, blade_count=6),
+        lives=[LiveRequirement(name="T",
+                               required_hearts={Color.RED: 4, Color.BLUE: 2, Color.GRAY: 3})],
+    )
+    exact = calculate_live_success_probability(st).probability
+    mc = simulate_live(st, trials=60_000, seed=20261217).probability
+    assert abs(exact - mc) < 0.01, f"exact {exact:.4f} vs MC {mc:.4f}"
+    print(f"✅ Grey Blade: Exact {exact * 100:.2f}% ≈ MC {mc * 100:.2f}%")
+
+
+# ==========================================================================
+# Orange Blade (b_heart08, BP08) — หัวใจสีส้ม ×1: เติมช่องเทา/ช่องส้ม + นับรวมได้
+# แต่เติมช่อง 6 สีไม่ได้ (ยังไม่มี Live ที่ต้องการสีส้ม จึงเทียบเท่าหัวใจไม่ระบุสี ×1)
+# ==========================================================================
+def _orange_state(req, *, red=2, orange=2, non=6, basic_red=1, blades=2):
+    deck = DeckComposition(trigger_counts={Color.RED: red}, orange_blade=orange,
+                           non_trigger=non)
+    return GameState(
+        deck=deck,
+        waiting_room=WaitingRoom(),
+        stage=StageMembers(basic_hearts={Color.RED: basic_red}, blade_count=blades),
+        lives=[LiveRequirement(name="T", required_hearts=req)],
+    )
+
+
+def test_orange_blade_counts_one_heart_not_color():
+    """
+    เด็ค 10 ใบ: แดง 2 / ส้ม 2 / non 6 · เวทีมีแดง 1 · Yell 2 ใบ · Live ต้องการ 🔴2 + ⬜1
+    สำเร็จ ⇔ เจอแดง ≥1 และหัวใจรวม ≥3
+      (แดง,แดง)=1  (แดง,ส้ม)=4  → 5/45  (ส้มไม่ช่วยช่องแดง)
+    """
+    from probability import calculate_live_success_probability
+
+    st = _orange_state({Color.RED: 2, Color.GRAY: 1})
+    p = calculate_live_success_probability(st).probability
+    assert abs(p - 5 / 45) < 1e-12, f"ได้ {p:.4f} ควรเป็น {5 / 45:.4f}"
+
+    # ส้มให้แค่ 1 ดวง (ต่างจาก Grey Blade ×2): ต้องการ 🔴1 + ⬜2, เวทีแดง 1, Yell 1 ใบ
+    st1 = _orange_state({Color.RED: 1, Color.GRAY: 2}, red=0, orange=10, non=0, blades=1)
+    assert calculate_live_success_probability(st1).probability == 0.0
+    st2 = _orange_state({Color.RED: 1, Color.GRAY: 2}, red=0, orange=10, non=0, blades=2)
+    assert abs(calculate_live_success_probability(st2).probability - 1.0) < 1e-12
+    print(f"✅ Orange Blade = หัวใจส้ม 1 ดวง เติมช่องเทาได้ ช่องสีไม่ได้ (P = {p * 100:.2f}%)")
+
+
+def test_orange_blade_deck_total_and_remaining():
+    """orange_blade นับใน total() และหักออกใน remaining_deck()."""
+    deck = DeckComposition(trigger_counts={Color.RED: 50}, orange_blade=4, non_trigger=6)
+    assert deck.total() == 60 and not deck.validate()
+    st = GameState(deck=deck, waiting_room=WaitingRoom(orange_blade=3),
+                   stage=StageMembers(), lives=[])
+    assert st.remaining_deck().orange_blade == 1
+    print("✅ Orange Blade นับในเด็ค 60 ใบ และหักจาก Waiting Room")
+
+
+def test_orange_blade_exact_matches_simulation():
+    """Exact กับ Monte Carlo ต้องตรงกันเมื่อมี Orange + Grey Blade ปน."""
+    from probability import calculate_live_success_probability
+    from simulator import simulate_live
+
+    deck = DeckComposition(
+        trigger_counts={Color.RED: 18, Color.BLUE: 10, Color.YELLOW: 6},
+        all_trigger=4, grey_blade=4, orange_blade=6, non_trigger=12,
+    )
+    st = GameState(
+        deck=deck,
+        waiting_room=WaitingRoom(),
+        stage=StageMembers(basic_hearts={Color.RED: 2, Color.BLUE: 1}, blade_count=6),
+        lives=[LiveRequirement(name="T",
+                               required_hearts={Color.RED: 4, Color.BLUE: 2, Color.GRAY: 3})],
+    )
+    exact = calculate_live_success_probability(st).probability
+    mc = simulate_live(st, trials=60_000, seed=20261223).probability
+    assert abs(exact - mc) < 0.01, f"exact {exact:.4f} vs MC {mc:.4f}"
+    print(f"✅ Orange Blade: Exact {exact * 100:.2f}% ≈ MC {mc * 100:.2f}%")
+
+
+def test_orange_blade_parsed_from_csv():
+    """BP08 Snow halation (b_heart08) → special_heart orangeblade:1, ไม่ใช่ trigger สี."""
+    import card_db
+
+    _, lives = card_db.load_from_card_list_csv()
+    snow = [lc for lc in lives if lc.card_no.startswith("PL!-bp8-023")]
+    if not snow:  # clean clone ที่ไม่มี BP08.csv
+        print("⏭️  ไม่มี BP08.csv — ข้าม")
+        return
+    assert all("orangeblade:1" in lc.special_heart for lc in snow)
+    idx, _ = card_db.get_card_index()
+    assert idx["PL!-bp8-023-L"].trigger_color is None
+    print("✅ b_heart08 → orangeblade:1")
+
+
 if __name__ == "__main__":
     test_google_sheet_example()
     print()
@@ -305,4 +453,13 @@ if __name__ == "__main__":
     test_decklog_payload_parser()
     test_compose_deck_from_entries()
     test_card_index_snapshot()
+    print()
+    test_grey_blade_cannot_fill_color_slot()
+    test_grey_blade_fills_gray_slot_and_total()
+    test_grey_blade_exact_matches_simulation()
+    print()
+    test_orange_blade_counts_one_heart_not_color()
+    test_orange_blade_deck_total_and_remaining()
+    test_orange_blade_exact_matches_simulation()
+    test_orange_blade_parsed_from_csv()
     print("\n🎉 All tests passed!")

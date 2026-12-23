@@ -63,7 +63,8 @@ def _build_card_list(composition, extra_exclude: List[str] | None = None) -> Lis
     for color in Color.trigger_colors():
         cards.extend([color.value] * composition.count(color))
     cards.extend(["all"] * composition.all_trigger)
-    cards.extend(["grey2"] * getattr(composition, "grey_blade", 0))  # b_heart07 → wildcard ×2
+    cards.extend(["grey2"] * getattr(composition, "grey_blade", 0))  # b_heart07 → หัวใจไม่ระบุสี ×2
+    cards.extend(["orange1"] * getattr(composition, "orange_blade", 0))  # b_heart08 → หัวใจส้ม ×1
     cards.extend(["non"] * composition.non_trigger)
     if extra_exclude:
         for tag in extra_exclude:
@@ -114,6 +115,7 @@ def simulate_live(state: GameState, trials: int = 20000, seed: int | None = None
     for _ in range(trials):
         drawn: Dict[Color, int] = {}
         all_drawn = 0
+        grey_drawn = 0
 
         if not will_reshuffle:
             sample = rng.sample(deck_list, draws)
@@ -137,8 +139,12 @@ def simulate_live(state: GameState, trials: int = 20000, seed: int | None = None
         for tag in yelled:
             if tag == "all":
                 all_drawn += 1
-            elif tag == "grey2":       # b_heart07 → wildcard heart ×2
-                all_drawn += 2
+            elif tag == "grey2":
+                # b_heart07 → หัวใจไม่ระบุสี ×2 (2.1.1.2.1) — นับรวมได้ เติมช่องสีไม่ได้
+                grey_drawn += 2
+            elif tag == "orange1":
+                # b_heart08 → หัวใจสีส้ม ×1 — เติมช่องเทา/นับรวมได้ (ไม่มีช่องส้มในเกมตอนนี้)
+                grey_drawn += 1
             elif tag != "non":
                 color = Color(tag)
                 drawn[color] = drawn.get(color, 0) + 1
@@ -152,11 +158,12 @@ def simulate_live(state: GameState, trials: int = 20000, seed: int | None = None
             hearts_by_color=hearts_total,
             wildcard_hearts=all_drawn,
             requirements=combined_req,
+            colorless_hearts=grey_drawn,
         ):
             successes += 1
         else:
             missing_colors = _find_missing_colors(hearts_total, all_drawn, combined_req)
-            total_collected = sum(hearts_total.values()) + all_drawn
+            total_collected = sum(hearts_total.values()) + all_drawn + grey_drawn
             total_required = sum(combined_req.values())
 
             if missing_colors:

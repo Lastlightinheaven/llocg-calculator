@@ -69,6 +69,11 @@ def bladeheart_none(size: str = "1.1em") -> str:
     return icon_img("bladeheart_none", size)
 
 
+def bladeheart_orange(size: str = "1.1em") -> str:
+    """Orange Blade Heart (b_heart08, BP08) — ไม่ใช่ Color ใน enum จึงแยกฟังก์ชัน."""
+    return icon_img("bladeheart_orange", size)
+
+
 def has_icons() -> bool:
     """มีไฟล์ icon ครบพอใช้ไหม (fallback เป็น emoji ถ้าไม่มี)."""
     return bool(_data_uri("blade"))
