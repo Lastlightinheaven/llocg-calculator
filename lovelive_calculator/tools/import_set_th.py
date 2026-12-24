@@ -1,4 +1,4 @@
-"""Import a set: <SET>TH.xlsx Thai text -> CardTextFix.json, fill empty card_name_eng in <SET>.csv.
+"""Import a set: <SET>TH.xlsx Thai text -> CardTextTH.json, fill empty card_name_eng in <SET>.csv.
 
 python tools/import_set_th.py <lovelive_calculator dir> <CSV stem> <xlsx name> [--write]
 Same rules as the BP07/BP08 imports: emoji hearts -> <colorheart>, strip, one key per full card_no.
@@ -18,7 +18,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 import openpyxl  # noqa: E402
 import card_db  # noqa: E402
-from card_db import normalize_card_no, strip_rarity_suffix  # noqa: E402
+from card_db import card_text_sort_key, normalize_card_no, strip_rarity_suffix  # noqa: E402
 
 A = root / "Assets"
 ws = openpyxl.load_workbook(A / xlsx, read_only=True).worksheets[0]
@@ -109,10 +109,10 @@ for c in csv_changes:
 print("still empty card_name_eng:",
       [(r[I["card_no"]], r[I["card_name"]]) for r in crow[1:] if not r[I["card_name_eng"]].strip()])
 
-# ---- CardTextFix ----
-fix_path = A / "CardTextFix.json"
-fixdoc = json.loads(fix_path.read_text(encoding="utf-8"))
-fixes = fixdoc["fixes"]
+# ---- CardTextTH ----
+text_path = A / "CardTextTH.json"
+textdoc = json.loads(text_path.read_text(encoding="utf-8"))
+cards = textdoc["cards"]
 added, reprint, no_text = [], [], []
 for r in crow[1:]:
     if r[I["card_type"]] == "エネルギー":
@@ -126,9 +126,9 @@ for r in crow[1:]:
     if not txt:
         no_text.append((cn, bool(r[I["text_card"]].strip())))
         continue
-    if cn in fixes and fixes[cn] != txt:
+    if cards.get(cn) and cards[cn] != txt:
         print("OVERWRITE", cn)
-    fixes[cn] = txt
+    cards[cn] = txt
     added.append(cn)
 
 print(f"\nThai text added: {len(added)} keys ({len({strip_rarity_suffix(k) for k in added})} cards)")
@@ -142,8 +142,9 @@ if WRITE:
     csv.writer(out, lineterminator="\r\n" if b"\r\n" in raw else "\n").writerows(crow)
     csv_path.write_bytes(b"\xef\xbb\xbf" + out.getvalue().encode("utf-8"))
     tag = f"{xlsx} ({stem} Thai text)"
-    if tag not in fixdoc.get("_source", ""):
-        fixdoc["_source"] = fixdoc.get("_source", "") + " + " + tag
-    fix_path.write_bytes((json.dumps(fixdoc, ensure_ascii=False, indent=2) + "\n")
+    if tag not in textdoc.setdefault("sources", []):
+        textdoc["sources"].append(tag)
+    textdoc["cards"] = {k: cards[k] for k in sorted(cards, key=card_text_sort_key)}
+    text_path.write_bytes((json.dumps(textdoc, ensure_ascii=False, indent=2) + "\n")
                          .replace("\n", "\r\n").encode("utf-8"))
     print("WRITTEN")

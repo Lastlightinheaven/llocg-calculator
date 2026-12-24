@@ -9,6 +9,7 @@ Strategy (ลำดับความสำคัญ):
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,6 +18,8 @@ from typing import Dict, List, Optional, Tuple
 from models import Color, LiveRequirement
 
 
+logger = logging.getLogger(__name__)
+
 SNAPSHOT_PATH = Path(__file__).parent / "data" / "live_cards.json"
 CARD_INDEX_PATH = Path(__file__).parent / "data" / "cards_index.json"
 
@@ -24,7 +27,6 @@ ASSETS_DIR = Path(__file__).parent / "Assets"
 ASSETS_LIVE_JSON = ASSETS_DIR / "LiveCardTable.json"
 ASSETS_MEMBER_JSON = ASSETS_DIR / "MemberCardTable.json"
 ASSETS_CARD_TEXT_TH = ASSETS_DIR / "CardTextTH.json"
-ASSETS_CARD_TEXT_FIX = ASSETS_DIR / "CardTextFix.json"
 ASSETS_NAME_MAPPING = ASSETS_DIR / "Name mapping.json"
 ASSETS_LOVE_POINTS = ASSETS_DIR / "LoveKaPoints.json"
 ASSETS_KEYWORD_MAP = ASSETS_DIR / "keyword_map.json"
@@ -1004,40 +1006,32 @@ def load_keyword_map(path: Path = ASSETS_KEYWORD_MAP) -> Dict[str, Dict[str, str
     return {k: v for k, v in kw.items() if isinstance(v, dict)}
 
 
-def load_card_text_fix(path: Path = ASSETS_CARD_TEXT_FIX) -> Dict[str, str]:
-    """
-    โหลด overlay แก้ข้อความการ์ดที่สะกดผิด จาก Assets/CardTextFix.json → {card_no: text}.
+def card_text_sort_key(card_no: str) -> Tuple:
+    """ลำดับ key ใน CardTextTH.json — การ์ดเบอร์เดียวกันทุก rarity อยู่ติดกัน, bp2 มาก่อน bp10."""
+    def natural(s: str) -> List[Tuple[int, int, str]]:
+        return [(0, int(p), "") if p.isdecimal() else (1, 0, p)
+                for p in re.split(r"([0-9]+)", s) if p]
+    return natural(strip_rarity_suffix(card_no)), natural(card_no)
 
-    แยกเป็นไฟล์ overlay เพื่อให้แก้ text ทับ CardTextTH.json ได้โดยไม่ต้องแก้ไฟล์หลัก
-    (CardTextFix ชนะเสมอตอน merge — ดู load_card_text_th).
+
+def load_card_text_th(path: Path = ASSETS_CARD_TEXT_TH) -> Dict[str, str]:
+    """
+    โหลด Thai card text จาก Assets/CardTextTH.json → {card_no: text_th}.
+
+    ไฟล์นี้เป็นแหล่งเดียวของข้อความการ์ดภาษาไทย — แก้คำแปลที่ "cards" ในไฟล์ได้โดยตรง
+    ส่วนชุดใหม่นำเข้าด้วย tools/import_set_th.py.
+    key เป็น card_no ที่ normalize แล้ว (full rarity variant).
     """
     if not path.exists():
         return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
+        # แอปยังเปิดได้แต่ไม่มีข้อความไทยเลย — ต้องบอกสาเหตุ (มักเป็น , หรือ " ตกหล่นตอนแก้มือ)
+        logger.error("อ่าน %s ไม่ได้ — จะไม่มีข้อความการ์ดภาษาไทย: %s", path.name, e)
         return {}
-    raw: Dict[str, str] = data.get("fixes", {})
+    raw: Dict[str, str] = data.get("cards", {})
     return {normalize_card_no(k): v for k, v in raw.items() if v}
-
-
-def load_card_text_th(path: Path = ASSETS_CARD_TEXT_TH) -> Dict[str, str]:
-    """
-    โหลด Thai card text จาก Assets/CardTextTH.json → {card_no: text_th}
-    แล้ว merge overlay จาก Assets/CardTextFix.json ทับ (overlay ชนะเสมอ).
-
-    key เป็น card_no ที่ normalize แล้ว (full rarity variant).
-    """
-    out: Dict[str, str] = {}
-    if path.exists():
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            raw: Dict[str, str] = data.get("cards", {})
-            out = {normalize_card_no(k): v for k, v in raw.items() if v}
-        except (json.JSONDecodeError, OSError):
-            out = {}
-    out.update(load_card_text_fix())
-    return out
 
 
 def _build_assets_index(cards: List[DeckCard]) -> Dict[str, DeckCard]:
